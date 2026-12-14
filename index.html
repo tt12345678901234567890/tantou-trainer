@@ -214,8 +214,9 @@ textarea{width:100%;min-height:110px;margin-top:9px;padding:10px;border-radius:1
 "use strict";
 var CARDS=[], TOPICS=[], CZ=[], MAXW=1, M={}, SH={};
 var BYID={}, BYTP={}, TP={};
-var APPVER='v48', APPDATE='2026-11-04';
+var APPVER='v49', APPDATE='2026-12-14';
 var CHANGES=[
+ ['v49','2026-12-14','肢の正答率の横に「本試験換算」を出すようにした。短答は4肢すべて合って1問なので、肢78％は問にすると約37％になる。この落差に気づけないまま量ばかり追っていたのが、令和9年第Ⅰ回の敗因だった。あわせて「カンで当てた」を押した回数を記録に残し、それを引いた根拠つきの正答率も出す。さらに「ピラミッド」を追加。3回以上やって半分も当たらない肢を10肢えらび、1→（1・2）→（1・2・3）…と積み上げて延べ55回で潰す。段階と予定日は最後に1回だけ付けるので、通常の間隔反復と日々の正答率は従来どおり'],
  ['v48','2026-11-04','「ファイルに書き出す」を共有シート経由にした。iPhone・iPadでは「ファイルに保存」からiCloud Driveのフォルダを直接選べる。保存先を選べない端末では、これまでどおりブラウザの保存先に書き出す。共有は指で押した直後でないと通らないため、記録タブを開いた時点で中身を用意しておくようにした'],
  ['v47','2026-11-02','メモ欄でEnterを押すと改行されず「次へ」に進んでしまい、書きかけのメモごと次の肢へ飛んでいたのを修正。スペースや1・2・3のキーも同じように取られていた。文字を打ち込んでいる最中と、日本語入力の変換中は、キーの近道を働かせないようにした'],
  ['v46','2026-11-02','引き継ぎの文字列を、メモ帳などを経由しても読めるようにした。改行や前後の余計な文字を取り除き、TT1: が先頭になくても拾う。読めないときは、実際に貼り付けられた中身の先頭と文字数を知らせるので、どこで崩れたか分かる。あわせて、クリップボードを使わずに済む「ファイルに書き出す」と、受け取る側の「ファイルを選ぶ」を追加'],
@@ -1020,7 +1021,7 @@ function planCounts(total,opt){
 function shuf(a){ a=a.slice(); for(var i=a.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1)); var t=a[i];a[i]=a[j];a[j]=t; } return a; }
 
 function startSession(mode,arg){
-  var q=[];
+  var q=[], pyrBase=null;
   if(mode==='today') q=planLists(Math.max(1,budget()));
   else if(mode==='half') q=planLists(Math.max(1,Math.round(budget()*0.5)));
   else if(mode==='one') q=planLists(5);
@@ -1032,6 +1033,11 @@ function startSession(mode,arg){
     q=shuf(ids.map(function(i){return BYID[i];}).filter(Boolean)).slice(0,30); }
   else if(mode==='flag'){ q=shuf(flagged()).slice(0,30); }
   else if(mode==='weak'){ q=weakCards().slice(0,20); }
+  else if(mode==='pyr'){
+    pyrBase=pyrCards(PYRN);
+    if(pyrBase.length<2){ toast('ピラミッドに回す肢がありません'); return; }
+    q=pyrQueue(pyrBase);
+  }
   else if(mode==='must'){ q=shuf(CARDS.filter(function(c){ return c.k&&c.mk==='◎'; })).slice(0,20); }
   else if(mode==='cz'){ var tt=[]; CZ.forEach(function(x){ if(x.id===arg) tt=x.topics||[]; }); var pool=[];
     tt.forEach(function(x){ (BYTP[x]||[]).forEach(function(c){ pool.push(c); }); });
@@ -1039,18 +1045,19 @@ function startSession(mode,arg){
   if(!q.length){ toast('出す肢がありません'); return; }
   ses={mode:mode,arg:arg,queue:q,i:0,graded:false,pick:null,ok:0,ng:0,miss:[],
        t0:Date.now(),sec:0,rstart:undefined,kan:0,goal:0};
+  if(pyrBase) ses.pyr={res:{},done:false,base:pyrBase.map(function(c){return c.i;})};
   ses.goal=goalSec(mode,q.length);
   tmp={}; view='card'; saveSes(); render();
 }
 function saveSes(){ if(!ses){S.ses=null;save();return;}
   S.ses={m:ses.mode,arg:ses.arg,q:ses.queue.map(function(c){return c.i;}),i:ses.i,
     ok:ses.ok,ng:ses.ng,miss:ses.miss,sec:ses.sec,rstart:ses.rstart,kan:ses.kan,
-    goal:ses.goal}; save(); }
+    goal:ses.goal,pyr:ses.pyr}; save(); }
 function resumable(){ var r=S.ses; if(!r||!r.q||r.i>=r.q.length) return null; return r; }
 function resumeSession(){ var r=S.ses; if(!r) return;
   ses={mode:r.m,arg:r.arg,queue:r.q.map(function(i){return BYID[i];}).filter(Boolean),
     i:r.i,graded:false,pick:null,ok:r.ok||0,ng:r.ng||0,miss:r.miss||[],t0:Date.now(),
-    sec:r.sec||0,rstart:r.rstart,kan:r.kan||0,goal:r.goal||0};
+    sec:r.sec||0,rstart:r.rstart,kan:r.kan||0,goal:r.goal||0,pyr:r.pyr||undefined};
   tmp={}; view='card'; render(); }
 function isRetry(){ return ses&&ses.rstart!==undefined&&ses.i>=ses.rstart; }
 
@@ -1078,6 +1085,7 @@ function grade(id,good){
    「復習だけ」なら①の分、「今日のぶん」なら②の分を、始めた時点で固定して数える。
    0 になっても何も起きない。あくまで目安。 */
 function goalSec(mode,qlen){
+  if(mode==='pyr') return qlen?mins(qlen)*60:0;   /* 枠とは別枠。出る回数ぶんを目安にする */
   var P=dayPlan();
   var n=(mode==='today'||mode==='half'||mode==='one'||mode==='more')?P.cycLeft:P.revLeft;
   if(!n) n=qlen||0;                 /* 枠を使い切ってから始めたときは、出た肢数で */
@@ -1124,7 +1132,11 @@ function answer(pick){
   var c=ses.queue[ses.i]; tick();
   ses.pick=pick; ses.graded=true; tmp.kan=false; tmp.sh=false;
   var right=(pick===c.a&&pick!==2);
-  if(!isRetry()){
+  if(ses.mode==='pyr'){
+    pyrAnswer(c.i,right);                        /* 段階と予定日は最後にまとめて付ける */
+    if(right) ses.ok++; else { ses.ng++; if(ses.miss.indexOf(c.i)<0) ses.miss.push(c.i); }
+  }
+  else if(!isRetry()){
     grade(c.i,right);
     if(right) ses.ok++; else { ses.ng++; if(ses.miss.indexOf(c.i)<0) ses.miss.push(c.i); }
   }
@@ -1134,7 +1146,14 @@ function answer(pick){
 function markGuess(){
   var c=ses.queue[ses.i]; if(tmp.kan||isRetry())return;
   tmp.kan=true; ses.kan++;
-  var L=S.L[c.i]; if(L){ L.st=0; L.due=today()+1; L.ng=(L.ng||0)+1; save(); }
+  var L=S.L[c.i]; if(L){ L.st=0; L.due=today()+1; L.ng=(L.ng||0)+1; L.g=(L.g||0)+1; }
+  /* 正解として数えた肢だけを「カン」として引く。
+     外した肢で押されたぶんまで引くと、正答率から二重に減ってしまう */
+  if(ses.pick===c.a&&ses.pick!==2){
+    var t_=today(), lg_=S.log[t_]||{n:0,ok:0,s:0,nw:0};
+    lg_.g=(lg_.g||0)+1; S.log[t_]=lg_;
+  }
+  save();
   if(ses.miss.indexOf(c.i)<0) ses.miss.push(c.i);
   ses.ok=Math.max(0,ses.ok-1); ses.ng++;
   toast('翌日に戻します');
@@ -1146,7 +1165,7 @@ function nextCard(){
     if(false){
       ses.rstart=ses.queue.length;
       ses.queue=ses.queue.concat(ses.miss.slice(0,6).map(function(i){return BYID[i];}));
-    } else { view='finish'; S.ses=null; }
+    } else { if(ses.mode==='pyr') pyrFinish(); view='finish'; S.ses=null; }
   }
   saveSes(); render();
 }
@@ -1157,6 +1176,96 @@ function topicStat(code){
   cs.forEach(function(c){ var L=S.L[c.i]; if(L){ seen++; n+=L.n||0; ok+=L.ok||0; } });
   return {total:cs.length,seen:seen,n:n,ok:ok,rate:n?ok/n:null};
 }
+/* ── 本試験への換算 ───────────────────────────────
+   短答は1問が4肢で、原則として4肢すべての判断が合って初めて1問が正解になる。
+   だから肢の正答率 p に対して、問の正答率はおよそ p の4乗。
+
+   2026年12月の本試験で、この換算が実際に合っていることが確かめられた。
+   トレーナーの肢正答率78.2%に対し、本試験の得点率から逆算した肢正答率は
+   4科目平均79.5%（企業法は76.8%対76.9%でほぼ一致）。
+   ただし科目ごとには±7ポイントほどぶれる。組合せ形式では部分的な知識で
+   当たることがあり、同じ論点の肢は正誤が連動するので、実際は4乗よりやや高めに出る。
+
+   肢の正答率だけを見ていると、この落差に最後まで気づけない。
+   78%は「まずまず」に見えるが、問に直すと37%で、ボーダーの半分でしかない。 */
+function toMon(p){ return Math.pow(p,4); }
+function monPct(p){ return Math.round(toMon(p)*100); }
+function ashiFor(goal){ return Math.round(Math.pow(goal,0.25)*1000)/10; }  /* 問でgoalを取るのに要る肢正答率 */
+
+/* 直近 days 日の肢の成績。g は「カンで当てた」を押した数。
+   solid（根拠つき正答率）は、当てずっぽうで当たった分を引いた値。
+   本試験の得点を見積もるのは rate のほうで、solid はその中身がどれだけ
+   本物かを見る目安。solid が rate に追いついてくれば、正解が実力になっている。 */
+function recentAcc(days){
+  var t=today(), n=0, ok=0, g=0;
+  for(var d in S.log){
+    if(!/^[0-9]+$/.test(d)) continue;
+    var gap=t-d; if(gap<0||gap>=days) continue;
+    var l=S.log[d]||{};
+    n+=l.n||0; ok+=l.ok||0; g+=l.g||0;
+  }
+  return {n:n, ok:ok, g:g, rate:(n?ok/n:null), solid:(n?Math.max(0,ok-g)/n:null)};
+}
+function accHtml(days){
+  var A=recentAcc(days||7);
+  if(A.n<20) return '';
+  var r=Math.round(A.rate*100);
+  var h='<div class="time"><div><b>'+r+'%</b><span>肢の正答率・直近'+(days||7)+'日</span></div>'+
+        '<div><b>'+monPct(A.rate)+'%</b><span>本試験換算（目安）</span></div></div>';
+  h+='<div class="note">本試験は4肢すべて合って1問。<b>肢'+r+'％は、問にすると約'+monPct(A.rate)+'％</b>です。'+
+     'ボーダーの70％に届かせるには、肢で<b>'+ashiFor(0.7)+'％</b>要ります'+
+     '（85％→問52％、88％→問60％）。'+
+     (A.g?'　／　直近'+(days||7)+'日のうち'+A.g+'肢は「カンで当てた」。'+
+          'それを引いた根拠つきの正答率は'+Math.round(A.solid*100)+'％です。':'')+
+     '</div>';
+  return h;
+}
+
+/* ── ピラミッド式 ───────────────────────────────
+   10肢を 1 →（1・2）→（1・2・3）… と積み上げ、延べ55回で一度に潰す。
+   間隔を空ける通常の復習とは逆の、集中反復。
+
+   通常の復習（1日後・3日後・14日後）のほうが定着はいいので、これは置き換えではない。
+   「3回以上やって正答率50％以下」の肢＝間隔を空けた反復では直らないと
+   実証済みの肢に限って使う。
+
+   延べ55回の成績をそのまま混ぜると正答率が上ぶれするので、
+   肢の記録（段階・予定日）は最後に1回だけ、その肢の最後の判断で付ける。
+   日々の正答率にも混ぜず、別に数える（lg.pn / lg.pok）。 */
+var PYRN=10;
+function pyrCards(n){
+  n=n||PYRN;
+  var out=[];
+  CARDS.forEach(function(c){
+    if(!inPool(c)) return;
+    var L=S.L[c.i]; if(!L) return;
+    if((L.n||0)<3) return;                       /* まだ3回やっていない肢は対象外 */
+    if((L.ok||0)/(L.n||1)>0.5) return;           /* 半分より上なら間隔反復で足りている */
+    out.push({c:c,w:weightOf(c)});
+  });
+  out.sort(function(a,b){ return b.w-a.w; });    /* 出題実績の大きい順 */
+  return out.slice(0,n).map(function(x){ return x.c; });
+}
+function pyrQueue(base){
+  var q=[],k,j;
+  for(k=1;k<=base.length;k++) for(j=0;j<k;j++) q.push(base[j]);
+  return q;
+}
+function pyrAnswer(id,right){
+  ses.pyr.res[id]=right;                         /* 最後の判断だけを残す */
+  var t=today(), lg=S.log[t]||{n:0,ok:0,s:0,nw:0};
+  lg.pn=(lg.pn||0)+1; if(right) lg.pok=(lg.pok||0)+1;
+  S.log[t]=lg; save();
+}
+function pyrFinish(){
+  if(!ses||ses.mode!=='pyr'||!ses.pyr||ses.pyr.done) return;
+  ses.pyr.done=true;
+  ses.pyr.base.forEach(function(id){
+    if(ses.pyr.res[id]===undefined) return;      /* 一度も出ないまま終えた肢は触らない */
+    grade(id,ses.pyr.res[id]);
+  });
+}
+
 function weakCards(){
   var out=[];
   CARDS.forEach(function(c){ if(!inPool(c))return; var L=S.L[c.i]; if(!L)return;
@@ -1358,6 +1467,7 @@ function vHome(){
   h+='<div class="time"><div><b>'+fmt(T.day)+'</b><span>今日</span></div>'+
      '<div><b>'+fmt(T.week)+'</b><span>直近7日</span></div>'+
      '<div><b>'+fmt(T.all)+'</b><span>累計'+(T.days?'・'+T.days+'日':'')+'</span></div></div>';
+  h+=accHtml(7);
   if(PERSIST==='memory') h+='<div class="alert"><b>この画面を閉じると記録が消えます</b>'+
     'ブラウザに保存できていません。記録タブから控えを書き出すか、Safari／Chromeでファイルを直接開いてください。</div>';
   h+=nextHtml();
@@ -1480,6 +1590,13 @@ function vHome(){
        :'いまは戻ってきた肢がありません')+'</span></button>';
   var wc=weakCards().length;
   if(wc) h+='<button class="mode" data-go="weak"><b>弱点つぶし</b><span>外した回数×出題頻度で並べた上位20肢。伸びしろが大きい順</span></button>';
+  var pyn=pyrCards().length;
+  if(pyn>=2){
+    var pyq=pyn*(pyn+1)/2;
+    h+='<button class="mode" data-go="pyr"><b>ピラミッド</b><span>'+pyn+'肢を 1 →（1・2）→（1・2・3）… と積み上げて、延べ'+pyq+'回。約'+mins(pyq)+'分。'+
+       '3回以上やって半分も当たらない肢＝間隔を空けた復習では直らないと分かっている肢だけを、一度で潰します。'+
+       '段階と予定日は最後に1回だけ付けるので、日々の正答率には混ざりません</span></button>';
+  }
   var nn=0; for(var kk in (S.N||{})) if(S.N[kk]) nn++;
   if(nn) h+='<button class="mode" data-go="note"><b>メモのある肢</b><span>'+nn+'肢。自分で書き足した分だけ回す</span></button>';
   var fn=flagged().length;
@@ -1867,6 +1984,8 @@ function vDash(){
   h+='<div class="time"><div><b>'+seen+'</b><span>着手した肢</span></div>'+
      '<div><b>'+(tot?Math.round(100*ok/tot):0)+'%</b><span>通算正答率</span></div>'+
      '<div><b>'+fmt(T.all)+'</b><span>累計'+(T.days?'・'+T.days+'日':'')+'</span></div></div>';
+  h+=accHtml(7);
+  h+=accHtml(30);
 
   h+='<div class="lbl" style="margin-top:20px">本試験の日</div>';
   h+='<div class="mini"><input type="date" id="exd" value="'+(S.examStr||'')+'">'+
